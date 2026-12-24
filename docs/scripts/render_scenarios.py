@@ -19,6 +19,8 @@ from mobile_env.visualization import EpisodeRecorder, drawing
 
 # same scale for all scenarios
 INCHES_PER_UNIT = 0.02
+# enough for UEs to spread out, well within an episode
+STEPS = 30
 
 
 def closest_station_action(core) -> list[int]:
@@ -31,11 +33,11 @@ def closest_station_action(core) -> list[int]:
     return actions
 
 
-def render(scenario: str, steps: int, path: Path) -> None:
+def render(scenario: str, path: Path) -> None:
     env = gymnasium.make(f"mobile-{scenario}-central-v0")
     recorder = EpisodeRecorder(env)
     env.reset()
-    for _ in range(steps):
+    for _ in range(STEPS):
         env.step(closest_station_action(env.unwrapped))
 
     scene = recorder.scene
@@ -48,11 +50,10 @@ def render(scenario: str, steps: int, path: Path) -> None:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=Path("docs/images"))
-    parser.add_argument("--steps", type=int, default=30)
     args = parser.parse_args()
 
     for scenario in scenarios:
-        render(scenario, args.steps, args.out / f"{scenario}.png")
+        render(scenario, args.out / f"{scenario}.png")
 
 
 if __name__ == "__main__":
