@@ -12,7 +12,7 @@ from PIL import Image
 import mobile_env  # noqa: F401
 from mobile_env.core.arrival import Arrival
 from mobile_env.scenarios.registry import handlers
-from mobile_env.visualization import EpisodeRecorder
+from mobile_env.visualization import EpisodeRecorder, drawing
 
 
 def run(env, steps: int):
@@ -115,6 +115,19 @@ def test_save_gif(recorder, tmp_path, frames_per_step: int):
         # no images are added after the last time step
         assert gif.n_frames == 3 * frames_per_step + 1
         assert gif.info["duration"] == pytest.approx(200 / frames_per_step, abs=5)
+
+
+def test_gif_colors(recorder, tmp_path):
+    """The palette covers small colorful areas and keeps the background white."""
+    path = recorder.save_gif(tmp_path / "episode.gif")
+    expected = drawing.draw_frame(recorder.scene, recorder.frames, recorder.frames[-1], dpi=80)
+    with Image.open(path) as gif:
+        gif.seek(gif.n_frames - 1)
+        actual = np.asarray(gif.convert("RGB"))
+
+    assert (actual[0, 0] == 255).all()
+    error = np.abs(actual.astype(int) - expected.astype(int))
+    assert error.max() < 60
 
 
 def test_interpolation_moves_users_only(recorder):

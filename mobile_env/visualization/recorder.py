@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Dict, Iterator, List, Tuple, Union
 
 import numpy as np
+from matplotlib import colormaps
 from PIL import Image
 
 from mobile_env.core.util import BS_SYMBOL_SVG
@@ -13,6 +14,37 @@ from mobile_env.visualization import drawing
 from mobile_env.visualization.snapshot import scene, snapshot
 
 PLAYER_TEMPLATE = Path(__file__).with_name("player.html")
+
+
+def _palette(image: np.ndarray, colors: int) -> np.ndarray:
+    """RGB palette for images like the given one, no matter how few pixels have a color."""
+    # keep the background purely white and reserve a third for the utility's color gradient
+    gradient = colormaps["RdYlGn"](np.linspace(0, 1, colors // 3), bytes=True)[:, :3]
+    fixed = np.vstack([np.full((1, 3), 255, dtype=np.uint8), gradient])
+
+    # quantizing the image itself would mostly pick shades of its large, bright areas
+    unique = np.unique(image.reshape(-1, 3), axis=0)
+    remaining = Image.fromarray(unique[np.newaxis]).quantize(colors=colors - len(fixed))
+    remaining = np.array(remaining.getpalette()[: 3 * (colors - len(fixed))], dtype=np.uint8)
+    return np.vstack([fixed, remaining.reshape(-1, 3)])
+
+
+def _apply_palette(image: np.ndarray, palette: np.ndarray) -> Image.Image:
+    """Replace each color by the closest one of the palette.
+
+    ``Image.quantize(palette=...)`` is only approximate, e.g., it doesn't keep white areas white.
+    """
+    height, width, _ = image.shape
+    pixels = image.reshape(-1, 3).astype(np.int32)
+    codes = pixels[:, 0] << 16 | pixels[:, 1] << 8 | pixels[:, 2]
+    # compare each color just once instead of each pixel
+    _, first, inverse = np.unique(codes, return_index=True, return_inverse=True)
+    diff = pixels[first][:, np.newaxis] - palette.astype(np.int32)
+    closest = (diff**2).sum(axis=2).argmin(axis=1).astype(np.uint8)
+
+    quantized = Image.fromarray(closest[inverse].reshape(height, width))
+    quantized.putpalette(palette.tobytes())
+    return quantized
 
 
 class EpisodeRecorder:
@@ -89,35 +121,35 @@ class EpisodeRecorder:
         :param frames_per_step: Images per time step. With more than one, UEs move smoothly
             in between time steps, but exporting takes longer and the file gets larger.
         :param dpi: Resolution; the image is around 8 inches wide.
-        :param colors: Size of the color palette; fewer colors lead to smaller files.
+        :param colors: Size of the color palette (8 to 256); fewer lead to smaller files.
         """
         self._check_recorded()
         if frames_per_step < 1:
             raise ValueError("frames_per_step must be at least 1.")
+        if not 8 <= colors <= 256:
+            raise ValueError("colors must be between 8 and 256.")
         # GIFs only support multiples of 10ms; browsers slow down anything below 20ms
         duration = 10 * round(100 / (steps_per_second * frames_per_step))
         if duration < 20:
             raise ValueError("GIFs support at most 50 images (steps x frames) per second.")
 
-        def images() -> Iterator[Image.Image]:
-            for history, frame in self._interpolate(frames_per_step):
-                yield Image.fromarray(drawing.draw_frame(self.scene, history, frame, dpi))
-
-        # share one palette among all images, otherwise colors flicker; the legend's color
-        # gradient is part of every image, hence any of them contains all relevant colors
-        last = Image.fromarray(drawing.draw_frame(self.scene, self.frames, self.frames[-1], dpi))
-        palette = last.quantize(colors=colors)
-        quantized = [img.quantize(palette=palette, dither=Image.Dither.NONE) for img in images()]
+        # share one palette among all images, otherwise colors flicker
+        last = drawing.draw_frame(self.scene, self.frames, self.frames[-1], dpi)
+        palette = _palette(last, colors)
+        images = [
+            _apply_palette(drawing.draw_frame(self.scene, history, frame, dpi), palette)
+            for history, frame in self._interpolate(frames_per_step)
+        ]
 
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        quantized[0].save(
+        images[0].save(
             path,
             format="GIF",
             save_all=True,
-            append_images=quantized[1:],
+            append_images=images[1:],
             # pause at the end of the episode before starting over
-            duration=[duration] * (len(quantized) - 1) + [1000],
+            duration=[duration] * (len(images) - 1) + [1000],
             loop=0,
             optimize=True,
         )
