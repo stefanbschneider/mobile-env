@@ -52,10 +52,11 @@ env = gymnasium.make('mobile-small-central-v0', config=config)
 
 This example demonstrates that each core component can be replaced **without changing source code**. It also shows that we can pass parameters to the components' initialization via the ``config`` dictionary. Adapting the channel model, etc., works similarly. For example, replacing the default [Okumura–Hata](https://en.wikipedia.org/wiki/Hata_model) channel model by a (simplified) path loss model can be as easy as this:
 
-```
+```python
+import gymnasium
 import numpy as np
 from mobile_env.core.base import MComCore
-from mobile_env.core.channel import Channel
+from mobile_env.core.channels import Channel
 
 
 class PathLoss(Channel):

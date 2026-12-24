@@ -147,7 +147,7 @@ For example, replacing the default [Okumura–Hata](https://en.wikipedia.org/wik
 import gymnasium
 import numpy as np
 from mobile_env.core.base import MComCore
-from mobile_env.core.channel import Channel
+from mobile_env.core.channels import Channel
 
 
 class PathLoss(Channel):
