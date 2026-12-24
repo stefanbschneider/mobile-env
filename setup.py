@@ -16,7 +16,10 @@ requirements = [
     "numpy>=1.22",
     "pandas>=1.5",
     "pillow>=9.1",
-    "pygame>=2.1",
+    # pygame has no wheels for Python 3.14+; pygame-ce is a maintained drop-in replacement. Both
+    # install the same `pygame` package, so don't switch (and break) existing installations
+    'pygame>=2.1; python_version < "3.14"',
+    'pygame-ce>=2.5.6; python_version >= "3.14"',
     "shapely>=2.0",
     "svgpath2mpl>=1.0",
 ]
@@ -32,11 +35,16 @@ setup(
     url="https://github.com/stefanbschneider/mobile-env",
     packages=find_packages(),
     package_data={"mobile_env.visualization": ["player.html"]},
-    python_requires=">=3.10.0",
+    python_requires=">=3.11",
     install_requires=requirements,
     zip_safe=False,
     classifiers=[
         "Programming Language :: Python :: 3",
+        "Programming Language :: Python :: 3.11",
+        "Programming Language :: Python :: 3.12",
+        "Programming Language :: Python :: 3.13",
+        "Programming Language :: Python :: 3.14",
+        "Programming Language :: Python :: 3.15",
         "License :: OSI Approved :: MIT License",
         "Operating System :: OS Independent",
     ],

@@ -19,7 +19,8 @@ stable-baselines3>=2.0.0
 # (`Algorithm.get_module()` + `forward_inference()`) instead of the removed
 # `Algorithm.compute_single_action()`. >=2.9.0 is the oldest release with a stable RLModule API;
 # in practice CI always installs the latest release since there's no upper bound.
-ray[rllib]>=2.9.0
+# There are no wheels for Python 3.15 yet; tests/test_rllib.py is skipped there.
+ray[rllib]>=2.9.0; python_version < "3.15"
 # ray[rllib] needs a DL framework for the multi-agent PPO example; torch also comes in
 # transitively via stable-baselines3, but declared explicitly here since it's required directly
 torch

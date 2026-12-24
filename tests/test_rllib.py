@@ -9,9 +9,15 @@ through `Algorithm.compute_single_action()` (removed on the new stack); instead,
 RLModule is fetched via `Algorithm.get_module()` and queried directly with `forward_inference()`.
 """
 
+import sys
+
 import gymnasium
 import numpy as np
 import pytest
+
+if sys.version_info >= (3, 15):
+    pytest.skip("Ray has no wheels for Python 3.15 yet", allow_module_level=True)
+
 import ray
 import torch
 from ray.rllib.algorithms.algorithm import Algorithm
