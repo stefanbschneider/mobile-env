@@ -1,15 +1,10 @@
-import string
 from collections import Counter, defaultdict
 from typing import Dict, List, Set, Tuple
 
 import gymnasium
-import matplotlib.patheffects as pe
 import matplotlib.pyplot as plt
 import numpy as np
 import pygame
-from matplotlib import colormaps
-from matplotlib.backends.backend_agg import FigureCanvasAgg as FigureCanvas
-from matplotlib.figure import Figure
 from pygame import Surface
 
 from mobile_env.core import metrics
@@ -19,10 +14,12 @@ from mobile_env.core.entities import BaseStation, UserEquipment
 from mobile_env.core.logging import Monitor
 from mobile_env.core.movement import RandomWaypointMovement
 from mobile_env.core.schedules import ResourceFair
-from mobile_env.core.util import BS_SYMBOL, deep_dict_merge
+from mobile_env.core.util import deep_dict_merge
 from mobile_env.core.utilities import BoundedLogUtility
 from mobile_env.handlers.central import MComCentralHandler
 from mobile_env.handlers.handler import Handler
+from mobile_env.visualization import drawing
+from mobile_env.visualization.snapshot import scene, snapshot
 
 
 class MComCore(gymnasium.Env):
@@ -106,6 +103,10 @@ class MComCore(gymnasium.Env):
         self.clock = None
         self.conn_isolines = None
         self.mb_isolines = None
+        # optional EpisodeRecorder that is notified after each time step
+        self.recorder = None
+        # UE config used to compute the isolines
+        self.ue_config = config["ue"]
 
         # add metrics required for visualization & set up monitor
         config["metrics"]["scalar_metrics"].update(
@@ -198,6 +199,8 @@ class MComCore(gymnasium.Env):
 
         # reset time
         self.time = 0.0
+        if self.recorder is not None:
+            self.recorder.start_episode()
 
         # set seed
         if seed is not None:
@@ -348,6 +351,10 @@ class MComCore(gymnasium.Env):
         # update internal time of environment
         self.time += 1
 
+        # record each time step, incl. those skipped below while no UE is active
+        if self.recorder is not None:
+            self.recorder.record()
+
         # check whether episode is done & close the environment
         if self.time_is_up and self.window:
             self.close()
@@ -417,10 +424,11 @@ class MComCore(gymnasium.Env):
     def bs_isolines(self, drate: float) -> Dict:
         """Isolines where UEs could still receive `drate` max. data rate."""
         isolines = {}
-        config = self.default_config()["ue"]
 
         for bs in self.stations.values():
-            isolines[bs] = self.channel.isoline(bs, config, (self.width, self.height), drate)
+            isolines[bs] = self.channel.isoline(
+                bs, self.ue_config, (self.width, self.height), drate
+            )
 
         return isolines
 
@@ -515,67 +523,32 @@ class MComCore(gymnasium.Env):
         if self.closed:
             return
 
-        # calculate isoline contours for BSs' connectivity range
-        if self.conn_isolines is None:
-            self.conn_isolines = self.bs_isolines(0.0)
-        # calculate isoline contours for BSs' 1 MB/s range
-        if self.mb_isolines is None:
-            self.mb_isolines = self.bs_isolines(1.0)
-
         # set up matplotlib figure & axis configuration
         # build the Figure directly (bypassing pyplot's stateful, GUI-backend-selecting
         # plt.figure()) since it's immediately wrapped in an explicit Agg canvas below anyway;
         # this also sidesteps environments where the GUI backend is broken/unavailable
         dpi = plt.rcParams["figure.dpi"]
-        fx = max(3.0 / 2.0 * 1.25 * self.width / dpi, 8.0)
-        fy = max(1.25 * self.height / dpi, 5.0)
-        fig = Figure(figsize=(fx, fy))
-        gs = fig.add_gridspec(
-            ncols=2,
-            nrows=3,
-            width_ratios=(4, 2),
-            height_ratios=(2, 3, 3),
-            hspace=0.45,
-            wspace=0.2,
-            top=0.95,
-            bottom=0.15,
-            left=0.025,
-            right=0.955,
-        )
-
-        sim_ax = fig.add_subplot(gs[:, 0])
-        dash_ax = fig.add_subplot(gs[0, 1])
-        qoe_ax = fig.add_subplot(gs[1, 1])
-        conn_ax = fig.add_subplot(
-            gs[2, 1],
-        )
+        fig, axes = drawing.create_figure(self.width, self.height, dpi)
 
         # render simulation, metrics and score if step() was called
         # i.e. this prevents rendering in the sequential environment before
         # the first round-robin of actions is finalized
         if self.time > 0:
-            self.render_simulation(sim_ax)
-            self.render_dashboard(dash_ax)
-            self.render_mean_utility(qoe_ax)
-            self.render_ues_connected(conn_ax)
+            self.render_simulation(axes["map"])
+            drawing.draw_legend(axes["legend"])
+            self.render_dashboard(axes["dashboard"])
+            self.render_mean_utility(axes["utility"])
+            self.render_ues_connected(axes["connected"])
 
-        # align plots' y-axis labels
-        fig.align_ylabels((qoe_ax, conn_ax))
-        canvas = FigureCanvas(fig)
-        canvas.draw()
+        data = drawing.to_rgba(fig)
 
         if mode == "rgb_array":
-            # render RGB image for e.g. video recording
-            # tostring_rgb() was removed in matplotlib >= 3.10; use buffer_rgba()
-            # and drop the alpha channel instead
-            data = np.frombuffer(canvas.buffer_rgba(), dtype=np.uint8)
-            # reshape image from 1d array to 2d array, dropping alpha channel
-            return data.reshape(canvas.get_width_height()[::-1] + (4,))[:, :, :3]
+            # render RGB image for e.g. video recording, dropping the alpha channel
+            return data[:, :, :3]
 
         elif mode == "human":
             # render RGBA image on pygame surface
-            data = canvas.buffer_rgba()
-            size = canvas.get_width_height()
+            size = data.shape[1::-1]
 
             # set up pygame window to display matplotlib figure
             if self.window is None:
@@ -583,8 +556,7 @@ class MComCore(gymnasium.Env):
                 self.clock = pygame.time.Clock()
 
                 # set window size to figure's size in pixels
-                window_size = tuple(map(int, fig.get_size_inches() * fig.dpi))
-                self.window = pygame.display.set_mode(window_size)
+                self.window = pygame.display.set_mode(size)
 
                 # remove pygame icon from window; set icon to empty surface
                 pygame.display.set_icon(Surface((0, 0)))
@@ -597,7 +569,7 @@ class MComCore(gymnasium.Env):
 
             # plot matplotlib's RGBA frame on the pygame surface
             screen = pygame.display.get_surface()
-            plot = pygame.image.frombuffer(data, size, "RGBA")
+            plot = pygame.image.frombuffer(data.tobytes(), size, "RGBA")
             screen.blit(plot, (0, 0))
 
             # update the full display surface to the window
@@ -617,136 +589,20 @@ class MComCore(gymnasium.Env):
             raise ValueError("Invalid rendering mode.")
 
     def render_simulation(self, ax) -> None:
-        colormap = colormaps["RdYlGn"]
-        # define normalization for unscaled utilities
-        unorm = plt.Normalize(self.utility.lower, self.utility.upper)
-
-        for ue, utility in self.utilities.items():
-            # plot UE by its (unscaled) utility
-            utility = self.utility.unscale(utility)
-            color = colormap(unorm(utility))
-
-            ax.scatter(
-                ue.point.x,
-                ue.point.y,
-                s=200,
-                zorder=2,
-                color=color,
-                marker="o",
-            )
-            ax.annotate(ue.ue_id, xy=(ue.point.x, ue.point.y), ha="center", va="center")
-
-        for bs in self.stations.values():
-            # plot BS symbol and annonate by its BS ID
-            ax.plot(
-                bs.point.x,
-                bs.point.y,
-                marker=BS_SYMBOL,
-                markersize=30,
-                markeredgewidth=0.1,
-                color="black",
-            )
-            bs_id = string.ascii_uppercase[bs.bs_id]
-            ax.annotate(
-                bs_id,
-                xy=(bs.point.x, bs.point.y),
-                xytext=(0, -25),
-                ha="center",
-                va="bottom",
-                textcoords="offset points",
-            )
-
-            # plot BS ranges where UEs may connect or can receive at most 1MB/s
-            ax.scatter(*self.conn_isolines[bs], color="gray", s=3)
-            ax.scatter(*self.mb_isolines[bs], color="black", s=3)
-
-        for bs in self.stations.values():
-            for ue in self.connections[bs]:
-                # color is connection's contribution to the UE's total utility
-                share = self.datarates[(bs, ue)] / self.macro[ue]
-                share = share * self.utility.unscale(self.utilities[ue])
-                color = colormap(unorm(share))
-
-                # add black background/borders for lines for visibility
-                ax.plot(
-                    [ue.point.x, bs.point.x],
-                    [ue.point.y, bs.point.y],
-                    color=color,
-                    path_effects=[
-                        pe.SimpleLineShadow(shadow_color="black"),
-                        pe.Normal(),
-                    ],
-                    linewidth=3,
-                    zorder=-1,
-                )
-
-        # remove simulation axis's ticks and spines
-        ax.get_xaxis().set_visible(False)
-        ax.get_yaxis().set_visible(False)
-
-        ax.spines["top"].set_visible(False)
-        ax.spines["bottom"].set_visible(False)
-        ax.spines["right"].set_visible(False)
-        ax.spines["left"].set_visible(False)
-
-        ax.set_xlim([0, self.width])
-        ax.set_ylim([0, self.height])
+        drawing.draw_map(ax, scene(self), snapshot(self))
 
     def render_dashboard(self, ax) -> None:
-        mean_utilities = self.monitor.scalar_results["mean utility"]
-        mean_utility = mean_utilities[-1]
-        total_mean_utility = np.mean(mean_utilities)
-
-        mean_datarates = self.monitor.scalar_results["mean datarate"]
-        mean_datarate = mean_datarates[-1]
-        total_mean_datarate = np.mean(mean_datarates)
-
-        # remove simulation axis's ticks and spines
-        ax.get_xaxis().set_visible(False)
-        ax.get_yaxis().set_visible(False)
-
-        ax.spines["top"].set_visible(False)
-        ax.spines["bottom"].set_visible(False)
-        ax.spines["right"].set_visible(False)
-        ax.spines["left"].set_visible(False)
-
-        rows = ["Current", "History"]
-        cols = ["Avg. DR [GB/s]", "Avg. Utility"]
-        text = [
-            [f"{mean_datarate:.3f}", f"{mean_utility:.3f}"],
-            [f"{total_mean_datarate:.3}", f"{total_mean_utility:.3f}"],
-        ]
-
-        table = ax.table(
-            text,
-            rowLabels=rows,
-            colLabels=cols,
-            cellLoc="center",
-            edges="B",
-            loc="upper center",
-            bbox=[0.0, -0.25, 1.0, 1.25],
-        )
-        table.auto_set_font_size(False)
-        table.set_fontsize(11)
+        datarates = self.monitor.scalar_results["mean datarate"]
+        utilities = self.monitor.scalar_results["mean utility"]
+        drawing.draw_dashboard(ax, datarates, utilities)
 
     def render_mean_utility(self, ax) -> None:
-        time = np.arange(self.time)
-        mean_utility = self.monitor.scalar_results["mean utility"]
-        ax.plot(time, mean_utility, linewidth=1, color="black")
-
-        ax.set_ylabel("Avg. Utility")
-        ax.set_xlim([0.0, self.EP_MAX_TIME])
-        ax.set_ylim([self.utility.lower, self.utility.upper])
+        utilities = self.monitor.scalar_results["mean utility"]
+        drawing.draw_utility_history(ax, scene(self), utilities)
 
     def render_ues_connected(self, ax) -> None:
-        time = np.arange(self.time)
         ues_connected = self.monitor.scalar_results["number connected"]
-        ax.plot(time, ues_connected, linewidth=1, color="black")
-
-        ax.set_xlabel("Time")
-        ax.set_ylabel("#Conn. UEs")
-        ax.set_xlim([0.0, self.EP_MAX_TIME])
-        ax.set_ylim([0.0, len(self.users)])
+        drawing.draw_connected_history(ax, scene(self), ues_connected)
 
     def close(self) -> None:
         """Closes the environment and terminates its visualization."""

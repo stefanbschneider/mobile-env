@@ -20,8 +20,8 @@ def mean_datarate(sim):
 
 
 def mean_utility(sim):
-    """Calculates the average utility of UEs."""
+    """Calculates the average (scaled) utility of UEs."""
     if not sim.utilities:
-        return sim.utility.lower
+        return sim.utility.scale(sim.utility.lower)
 
     return np.mean(list(sim.utilities.values()))

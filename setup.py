@@ -15,6 +15,7 @@ requirements = [
     "matplotlib>=3.5",
     "numpy>=1.22",
     "pandas>=1.5",
+    "pillow>=9.1",
     "pygame>=2.1",
     "shapely>=2.0",
     "svgpath2mpl>=1.0",
@@ -22,7 +23,7 @@ requirements = [
 
 setup(
     name="mobile-env",
-    version="2.1.1",
+    version="2.2.0",
     author="Stefan Schneider, Stefan Werner",
     description="mobile-env: An Open Environment for Autonomous Coordination in "
     "Wireless Mobile Networks",
@@ -30,6 +31,7 @@ setup(
     long_description_content_type="text/markdown",
     url="https://github.com/stefanbschneider/mobile-env",
     packages=find_packages(),
+    package_data={"mobile_env.visualization": ["player.html"]},
     python_requires=">=3.10.0",
     install_requires=requirements,
     zip_safe=False,

@@ -59,3 +59,54 @@ def test_render_human_mode_headless(monkeypatch):
         env.render()
 
     env.close()
+
+
+def render_axes(monkeypatch, env, method: str):
+    """Render the env's current state and return the axis passed to the given render method."""
+    axes = []
+    original = getattr(env.unwrapped, method)
+
+    def spy(ax):
+        axes.append(ax)
+        original(ax)
+
+    monkeypatch.setattr(env.unwrapped, method, spy)
+    env.render()
+    return axes[0]
+
+
+@pytest.mark.parametrize("scenario", list(scenarios.keys()))
+def test_render_map_not_distorted(monkeypatch, scenario: str):
+    """The map uses the same scale for x and y, also if it isn't square."""
+    env = gymnasium.make(f"mobile-{scenario}-central-v0", render_mode="rgb_array")
+    env.reset(seed=0)
+    env.step(env.action_space.sample())
+
+    ax = render_axes(monkeypatch, env, "render_simulation")
+    core = env.unwrapped
+    assert ax.bbox.width / ax.bbox.height == pytest.approx(core.width / core.height)
+
+
+def test_render_utility_axis_matches_scaled_utility(monkeypatch):
+    """The utility chart's axis has the same scale as the (scaled) utility plotted on it."""
+    env = gymnasium.make("mobile-small-central-v0", render_mode="rgb_array")
+    env.reset(seed=0)
+    env.step(env.action_space.sample())
+
+    ax = render_axes(monkeypatch, env, "render_mean_utility")
+    assert ax.get_ylim() == (-1.0, 1.0)
+
+
+def test_isolines_use_configured_ue():
+    """Ranges reflect the configured UEs, not the default ones."""
+
+    def max_range(config):
+        core = gymnasium.make("mobile-small-central-v0", config=config).unwrapped
+        ranges = []
+        for bs, (xs, ys) in core.bs_isolines(0.0).items():
+            assert min(xs) >= 0 and max(xs) <= core.width
+            assert min(ys) >= 0 and max(ys) <= core.height
+            ranges.append(np.hypot(np.array(xs) - bs.x, np.array(ys) - bs.y).max())
+        return max(ranges)
+
+    assert max_range({"ue": {"snr_tr": 2e-6}}) < 0.6 * max_range({})

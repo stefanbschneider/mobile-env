@@ -10,6 +10,7 @@ Subpackages
    mobile_env.core
    mobile_env.handlers
    mobile_env.scenarios
+   mobile_env.visualization
 
 Module contents
 ---------------

@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<style>
+  :root { --text: #1f2933; --muted: #5f6b7a; --line: #d5dae1; --accent: #2f5d8a; color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 20px; background: #fff; color: var(--text); font: 14px/1.4 system-ui, sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; }
+  h1 { font-size: 18px; margin: 0 0 12px; }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 12px; }
+  .controls label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
+  #slider { flex: 1 1 220px; accent-color: var(--accent); }
+  input[type=checkbox] { accent-color: var(--accent); margin: 0; }
+  button, select { font: inherit; color: var(--text); background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; }
+  button { min-width: 76px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  #step { min-width: 104px; font-variant-numeric: tabular-nums; }
+  .content { display: flex; gap: 28px; align-items: flex-start; }
+  .map { flex: 1 1 0; min-width: 0; }
+  .panel { flex: 0 0 320px; }
+  @media (max-width: 760px) { .content { flex-direction: column; } .map, .panel { flex: none; width: 100%; } }
+  svg { display: block; width: 100%; height: auto; }
+  #map { border: 1px solid var(--line); }
+  #map text { text-anchor: middle; pointer-events: none; }
+  .node { cursor: pointer; outline: none; }
+  .node:hover .mark, .node:focus-visible .mark, .node.pinned .mark { stroke-width: 3; stroke: var(--accent); }
+  .faded { opacity: .15; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 20px; margin-top: 8px; color: var(--muted); font-size: 12px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend svg { width: 28px; height: 6px; }
+  .gradient { width: 90px; height: 9px; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 18px; font-variant-numeric: tabular-nums; }
+  th { font-weight: normal; color: var(--muted); text-align: left; }
+  td, thead th + th { text-align: right; }
+  th, td { padding: 6px 0; border-bottom: 1px solid var(--line); }
+  td:nth-child(2) { font-weight: bold; }
+  h2 { font-size: 12px; font-weight: normal; color: var(--muted); margin: 0 0 4px; }
+  .chart { margin-bottom: 14px; cursor: pointer; touch-action: none; }
+  .chart text { font-size: 11px; fill: var(--muted); }
+  #tooltip { position: fixed; display: none; pointer-events: none; max-width: 240px; padding: 8px 10px; background: #fff;
+    border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 2px 8px #0002; font-size: 12px; white-space: pre-line; }
+  #tooltip b { display: block; }
+  .hint { color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>{{title}}</h1>
+  <div class="controls">
+    <button id="play" type="button">Play</button>
+    <input id="slider" type="range" min="0" step="1" value="0" aria-label="Time step">
+    <span id="step"></span>
+    <label>Speed
+      <select id="speed">
+        <option value="2">0.5x</option><option value="4" selected>1x</option>
+        <option value="8">2x</option><option value="16">4x</option>
+      </select>
+    </label>
+  </div>
+  <div class="controls">
+    <label><input type="checkbox" id="show-ranges" checked> Ranges</label>
+    <label><input type="checkbox" id="show-links" checked> Connections</label>
+    <label><input type="checkbox" id="show-labels" checked> Labels</label>
+    <label><input type="checkbox" id="show-trails"> Movement trails</label>
+  </div>
+  <div class="content">
+    <div class="map">
+      <svg id="map" role="group" aria-label="Map of base stations and users"></svg>
+      <div class="legend">
+        <span>Utility: low <i class="gradient" id="gradient"></i> high</span>
+        <span><svg viewBox="0 0 28 6"><path d="M0 3H28" stroke="#2f5d8a" opacity=".7"/></svg> data rate &ge; 1</span>
+        <span><svg viewBox="0 0 28 6"><path d="M0 3H28" stroke="#2f5d8a" opacity=".6" stroke-dasharray="5 3"/></svg> connection range</span>
+      </div>
+    </div>
+    <div class="panel">
+      <table>
+        <thead><tr><th></th><th>Now</th><th>Mean so far</th></tr></thead>
+        <tbody>
+          <tr><th>Avg. data rate</th><td id="rate-now"></td><td id="rate-mean"></td></tr>
+          <tr><th>Avg. utility</th><td id="utility-now"></td><td id="utility-mean"></td></tr>
+          <tr><th>Connected users</th><td id="connected-now"></td><td id="connected-mean"></td></tr>
+        </tbody>
+      </table>
+      <h2>Avg. utility</h2><svg id="utility-chart" class="chart"></svg>
+      <h2>Connected users</h2><svg id="connected-chart" class="chart"></svg>
+      <p class="hint">Hover a user or base station for details, click to highlight it. Click a chart to jump
+        there. Keys: space to play or pause, arrows to step.</p>
+    </div>
+  </div>
+</main>
+<div id="tooltip" role="status"></div>
+<script type="application/json" id="episode">{{episode}}</script>
+<script>
+"use strict";
+const { scene, frames, station_icon: stationIcon } = JSON.parse(document.getElementById("episode").textContent);
+const $ = id => document.getElementById(id);
+const last = frames.length - 1;
+const TRAIL_STEPS = 20;
+
+function el(parent, tag, attrs = {}) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  set(node, attrs);
+  parent.append(node);
+  return node;
+}
+function set(node, attrs) {
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+}
+
+// same colors as matplotlib's "RdYlGn"
+const COLORS = [[165,0,38],[215,48,39],[244,109,67],[253,174,97],[254,224,139],[255,255,191],
+  [217,239,139],[166,217,106],[102,189,99],[26,152,80],[0,104,55]];
+function rgb(quality) {
+  const pos = quality * (COLORS.length - 1), idx = Math.min(Math.floor(pos), COLORS.length - 2);
+  return COLORS[idx].map((c, i) => Math.round(c + (pos - idx) * (COLORS[idx + 1][i] - c)));
+}
+const color = quality => `rgb(${rgb(quality)})`;
+const isDark = quality => { const [r, g, b] = rgb(quality); return .299 * r + .587 * g + .114 * b < 115; };
+$("gradient").style.background = `linear-gradient(90deg, ${COLORS.map(c => `rgb(${c})`)})`;
+
+// ---------- map: 1 unit is about 1 pixel, y axis points upwards ----------
+const scale = 640 / Math.max(scene.width, scene.height);
+const X = x => +(x * scale).toFixed(2), Y = y => +((scene.height - y) * scale).toFixed(2);
+const map = $("map");
+set(map, { viewBox: `0 0 ${scene.width * scale} ${scene.height * scale}` });
+// limit the map's height without changing its proportions
+map.parentElement.style.maxWidth = `max(280px, ${78 * scene.width / scene.height}vh)`;
+const layers = {};
+for (const name of ["ranges", "trails", "links", "stations", "users"]) layers[name] = el(map, "g");
+
+const points = outline => outline.map(([x, y]) => `${X(x)},${Y(y)}`).join(" ");
+const stations = new Map();
+for (const bs of scene.stations) {
+  el(layers.ranges, "polygon", { points: points(bs.rate_range), fill: "#2f5d8a", "fill-opacity": .07, stroke: "#2f5d8a", "stroke-opacity": .6 });
+  el(layers.ranges, "polygon", { points: points(bs.connection_range), fill: "none", stroke: "#2f5d8a", "stroke-opacity": .4, "stroke-dasharray": "5 4" });
+  const node = el(layers.stations, "g", { class: "node", transform: `translate(${X(bs.x)} ${Y(bs.y)})`, tabindex: 0, role: "button", "aria-label": `Base station ${bs.label}` });
+  el(node, "circle", { r: 18, fill: "transparent" });
+  el(node, "path", { d: stationIcon, transform: "translate(-18 -20) scale(.75)", fill: "#1f2933", stroke: "#fff", "stroke-width": 4, "paint-order": "stroke" });
+  el(node, "text", { y: 29, "font-size": 12, "font-weight": "bold", fill: "#1f2933", stroke: "#fff", "stroke-width": 3, "paint-order": "stroke", class: "label" }).textContent = bs.label;
+  stations.set(bs.id, { ...bs, node });
+  interactive(node, "station", bs.id);
+}
+
+const users = new Map();
+for (const id of [...new Set(frames.flatMap(f => f.users.map(ue => ue.id)))].sort((a, b) => a - b)) {
+  const node = el(layers.users, "g", { class: "node", tabindex: 0, role: "button", "aria-label": `User ${id}` });
+  el(node, "circle", { r: 14, fill: "transparent" });
+  const mark = el(node, "circle", { r: 9.5, class: "mark", stroke: "#1f2933" });
+  const label = el(node, "text", { "font-size": 10, dy: ".35em", class: "label" });
+  label.textContent = id;
+  const trail = el(layers.trails, "polyline", { fill: "none", stroke: "#5f6b7a", "stroke-width": 1.5, "stroke-opacity": .6 });
+  users.set(id, { node, mark, label, trail });
+  interactive(node, "user", id);
+}
+const usersAt = frames.map(f => new Map(f.users.map(ue => [ue.id, ue])));
+
+// ---------- charts ----------
+const mean = (key, step) => { let sum = 0; for (let i = 0; i <= step; i++) sum += frames[i][key]; return sum / (step + 1); };
+const xMax = Math.max(scene.max_time, frames.length);
+function chart(id, key, [low, high], ticks, digits) {
+  const svg = $(id), W = 320, H = 120, left = 30, right = 8, top = 6, bottom = 18;
+  set(svg, { viewBox: `0 0 ${W} ${H}` });
+  const x = i => left + i / xMax * (W - left - right);
+  const y = v => H - bottom - (v - low) / (high - low || 1) * (H - top - bottom);
+  for (const tick of ticks) {
+    el(svg, "path", { d: `M${left} ${y(tick)}H${W - right}`, stroke: "#d5dae1" });
+    el(svg, "text", { x: left - 6, y: y(tick) + 4, "text-anchor": "end" }).textContent = tick;
+  }
+  for (const tick of [0, xMax / 2, xMax]) el(svg, "text", { x: x(tick), y: H - 4, "text-anchor": tick === xMax ? "end" : "middle" }).textContent = Math.round(tick);
+  const path = to => frames.slice(0, to + 1).map((f, i) => `${x(i).toFixed(1)},${y(f[key]).toFixed(1)}`).join(" ");
+  el(svg, "polyline", { points: path(last), fill: "none", stroke: "#2f5d8a", "stroke-opacity": .25, "stroke-width": 1.5 });
+  const line = el(svg, "polyline", { fill: "none", stroke: "#2f5d8a", "stroke-width": 2 });
+  const cross = el(svg, "path", { stroke: "#5f6b7a", "stroke-dasharray": "2 2", visibility: "hidden" });
+  const dot = el(svg, "circle", { r: 4, fill: "#2f5d8a" });
+
+  const stepAt = event => {
+    const box = svg.getBoundingClientRect(), pos = (event.clientX - box.left) / box.width * W;
+    return Math.max(0, Math.min(last, Math.round((pos - left) / (W - left - right) * xMax)));
+  };
+  svg.addEventListener("pointermove", event => {
+    const step = stepAt(event);
+    set(cross, { d: `M${x(step)} ${top}V${H - bottom}`, visibility: "visible" });
+    if (event.buttons) seek(step);
+    showTooltip(event.clientX, event.clientY, frames[step][key].toFixed(digits), `Time step ${frames[step].time}`);
+  });
+  svg.addEventListener("pointerdown", event => { pause(); seek(stepAt(event)); });
+  svg.addEventListener("pointerleave", () => { set(cross, { visibility: "hidden" }); hideTooltip(); });
+  return step => { set(line, { points: path(step) }); set(dot, { cx: x(step), cy: y(frames[step][key]) }); };
+}
+const [low, high] = scene.utility_bounds;
+const half = Math.floor(scene.num_users / 2);
+const charts = [
+  chart("utility-chart", "mean_utility", [low, high], [low, (low + high) / 2, high], 2),
+  chart("connected-chart", "connected", [0, scene.num_users], [...new Set([0, half, scene.num_users])], 0),
+];
+
+// ---------- details on hover or focus, highlight on click ----------
+let hovered = null, pinned = null;
+const format = value => value.toLocaleString("en", { maximumFractionDigits: 2 });
+function interactive(node, type, id) {
+  const show = (x, y) => { hovered = { type, id, x, y }; updateTooltip(); };
+  node.addEventListener("pointermove", event => show(event.clientX, event.clientY));
+  node.addEventListener("pointerleave", () => { hovered = null; hideTooltip(); });
+  node.addEventListener("focus", () => {
+    if (!node.matches(":focus-visible")) return;
+    const box = node.getBoundingClientRect();
+    show(box.right, box.top);
+  });
+  node.addEventListener("blur", () => { hovered = null; hideTooltip(); });
+  const toggle = () => { pinned = pinned?.type === type && pinned.id === id ? null : { type, id }; draw(); };
+  node.addEventListener("click", event => { event.stopPropagation(); toggle(); });
+  node.addEventListener("keydown", event => { if (event.key === "Enter") toggle(); });
+}
+map.addEventListener("click", () => { pinned = null; draw(); });
+function updateTooltip() {
+  if (!hovered) return;
+  const { type, id, x, y } = hovered, frame = frames[currentStep()];
+  const links = frame.links.filter(link => link[type] === id);
+  const total = links.reduce((sum, link) => sum + link.datarate, 0);
+  const lines = [];
+  if (type === "user") {
+    const ue = usersAt[currentStep()].get(id);
+    if (!ue) return hideTooltip();
+    lines.push(`Utility: ${ue.utility.toFixed(2)}`, `Data rate: ${format(total)}`);
+    for (const link of links) lines.push(`\u2192 ${stations.get(link.station).label}: ${format(link.datarate)}`);
+    if (!links.length) lines.push("Not connected");
+    showTooltip(x, y, `User ${id}`, lines.join("\n"));
+  } else {
+    lines.push(`Connected users: ${links.length}`, `Total data rate: ${format(total)}`);
+    showTooltip(x, y, `Base station ${stations.get(id).label}`, lines.join("\n"));
+  }
+}
+function showTooltip(x, y, heading, body) {
+  const tip = $("tooltip"), strong = document.createElement("b");
+  strong.textContent = heading;
+  tip.replaceChildren(strong, body);
+  tip.style.display = "block";
+  tip.style.left = `${Math.max(4, Math.min(x + 14, innerWidth - tip.offsetWidth - 8))}px`;
+  tip.style.top = `${Math.max(4, Math.min(y + 14, innerHeight - tip.offsetHeight - 8))}px`;
+}
+function hideTooltip() { $("tooltip").style.display = "none"; }
+
+// ---------- playback: `position` is fractional while moving between time steps ----------
+let position = 0, playing = false, lastTimestamp = null;
+const currentStep = () => Math.min(last, Math.floor(position));
+
+function draw() {
+  const step = currentStep(), frac = position - step, frame = frames[step];
+  const next = usersAt[Math.min(step + 1, last)];
+  const coords = new Map();
+
+  const related = new Set();
+  if (pinned) {
+    related.add(`${pinned.type}${pinned.id}`);
+    for (const link of frame.links) if (link[pinned.type] === pinned.id) related.add(`user${link.user}`).add(`station${link.station}`);
+  }
+  const mark = (type, id, node) => {
+    node.classList.toggle("faded", !!pinned && !related.has(`${type}${id}`));
+    node.classList.toggle("pinned", pinned?.type === type && pinned.id === id);
+  };
+
+  for (const [id, view] of users) {
+    const ue = usersAt[step].get(id);
+    view.node.style.display = view.trail.style.display = ue ? "" : "none";
+    if (!ue) continue;
+    const target = next.get(id) ?? ue;
+    const x = X(ue.x + frac * (target.x - ue.x)), y = Y(ue.y + frac * (target.y - ue.y));
+    coords.set(id, [x, y]);
+    set(view.node, { transform: `translate(${x} ${y})` });
+    set(view.mark, { fill: color(ue.quality) });
+    set(view.label, { fill: isDark(ue.quality) ? "#fff" : "#1f2933" });
+    mark("user", id, view.node);
+    if ($("show-trails").checked) {
+      const trail = [];
+      for (let i = Math.max(0, step - TRAIL_STEPS); i <= step; i++) {
+        const past = usersAt[i].get(id);
+        if (past) trail.push(`${X(past.x)},${Y(past.y)}`);
+      }
+      set(view.trail, { points: [...trail, `${x},${y}`].join(" ") });
+      view.trail.classList.toggle("faded", !!pinned && !related.has(`user${id}`));
+    }
+  }
+  for (const [id, view] of stations) mark("station", id, view.node);
+
+  // two lines per connection: a dark border below the colored line
+  while (layers.links.children.length < 2 * frame.links.length) el(layers.links, "line");
+  [...layers.links.children].forEach((line, i) => {
+    const link = frame.links[i >> 1];
+    line.style.display = link ? "" : "none";
+    if (!link) return;
+    const [x1, y1] = coords.get(link.user), bs = stations.get(link.station), border = i % 2 === 0;
+    set(line, { x1, y1, x2: X(bs.x), y2: Y(bs.y), stroke: border ? "#1f2933" : color(link.quality), "stroke-width": border ? 4 : 2.6 });
+    line.classList.toggle("faded", !!pinned && link[pinned.type] !== pinned.id);
+  });
+
+  if (draw.step !== step) {
+    draw.step = step;
+    $("slider").value = step;
+    $("step").textContent = `Step ${frame.time} / ${frames[last].time}`;
+    for (const update of charts) update(step);
+    for (const [name, key, digits] of [["rate", "mean_datarate", 1], ["utility", "mean_utility", 2], ["connected", "connected", 1]]) {
+      $(`${name}-now`).textContent = key === "connected" ? frame[key] : frame[key].toFixed(digits);
+      $(`${name}-mean`).textContent = mean(key, step).toFixed(digits);
+    }
+    updateTooltip();
+  }
+}
+function tick(timestamp) {
+  if (!playing) return;
+  if (lastTimestamp !== null) position += (timestamp - lastTimestamp) / 1000 * $("speed").value;
+  lastTimestamp = timestamp;
+  if (position >= last) { position = last; pause(); }
+  draw();
+  requestAnimationFrame(tick);
+}
+function play() {
+  if (playing) return;
+  if (position >= last) position = 0;
+  playing = true;
+  lastTimestamp = null;
+  $("play").textContent = "Pause";
+  requestAnimationFrame(tick);
+}
+function pause() { playing = false; $("play").textContent = "Play"; }
+function seek(step) { position = Math.max(0, Math.min(last, step)); draw(); }
+
+$("slider").max = last;
+$("slider").addEventListener("input", event => { pause(); seek(+event.target.value); });
+$("play").addEventListener("click", () => playing ? pause() : play());
+document.addEventListener("keydown", event => {
+  if (["INPUT", "SELECT", "BUTTON"].includes(event.target.tagName) || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key === " ") playing ? pause() : play();
+  else if (event.key === "ArrowRight") { pause(); seek(currentStep() + 1); }
+  else if (event.key === "ArrowLeft") { pause(); seek(Math.ceil(position) - 1); }
+  else return;
+  event.preventDefault();
+});
+for (const name of ["ranges", "links", "trails"]) {
+  const box = $(`show-${name}`);
+  const update = () => { layers[name].style.display = box.checked ? "" : "none"; draw(); };
+  box.addEventListener("change", update);
+  update();
+}
+const updateLabels = () => { for (const label of map.querySelectorAll(".label")) label.style.display = $("show-labels").checked ? "" : "none"; };
+$("show-labels").addEventListener("change", updateLabels);
+updateLabels();
+draw();
+if (!matchMedia("(prefers-reduced-motion: reduce)").matches) play();
+</script>
+</body>
+</html>
