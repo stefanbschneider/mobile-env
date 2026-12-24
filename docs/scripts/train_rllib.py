@@ -28,12 +28,8 @@ from mobile_env.wrappers.multi_agent import RLlibMAWrapper
 
 ENV_NAME = "mobile-medium-ma-v0"
 POLICY_ID = "shared_policy"
-ENV_CONFIG = {
-    # passing a config replaces the one registered for ENV_NAME, incl. its handler
-    "handler": MComMAHandler,
-    # let UEs move across the medium scenario's whole map
-    "movement_params": {"width": 200, "height": 300},
-}
+# passing a config replaces the one registered for ENV_NAME, so it must include the handler
+ENV_CONFIG = {"handler": MComMAHandler}
 
 
 def register(config):
