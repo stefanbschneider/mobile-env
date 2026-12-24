@@ -52,6 +52,11 @@ class MComCore(gymnasium.Env):
         self.seed = config["seed"]
         self.reset_rng_episode = config["reset_rng_episode"]
 
+        # let UEs move across the whole map unless configured otherwise. This can't be part of
+        # default_config() since scenarios and users set the map size only afterwards
+        config["movement_params"].setdefault("width", self.width)
+        config["movement_params"].setdefault("height", self.height)
+
         # set up arrival pattern, channel, movement, etc.
         self.arrival = config["arrival"](**config["arrival_params"])
         self.channel = config["channel"](**config["channel_params"])
@@ -149,11 +154,8 @@ class MComCore(gymnasium.Env):
         config.update({"arrival_params": aparams})
         config.update({"channel_params": {}})
         config.update({"scheduler_params": {}})
-        mparams = {
-            "width": width,
-            "height": height,
-            "reset_rng_episode": False,
-        }
+        # the movement area's width and height default to the map size, see __init__()
+        mparams = {"reset_rng_episode": False}
         config.update({"movement_params": mparams})
         uparams = {"lower": -20, "upper": 20, "coeffs": (10, 0, 10)}
         config.update({"utility_params": uparams})
