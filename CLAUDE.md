@@ -30,15 +30,14 @@ pip install -r docs/requirements.txt
 cd docs && make html          # output in docs/_build/html
 ```
 
-`docs/requirements.txt` pins old versions (sphinx 3.5.4, myst-parser 0.15.2) and RTD builds on Python
-3.8, so a local build may need its own virtualenv. `docs/source/*.rst` are checked-in sphinx-apidoc
+RTD builds on Python 3.13. `docs/source/*.rst` are checked-in sphinx-apidoc
 stubs, not generated at build time — a new module needs a matching rst entry (note that
 `mobile_env.wrappers` is currently missing from `docs/source/mobile_env.rst`).
 
 ruff (lint + format) config is in `ruff.toml` (line-length 100, select `E`, `F`, `W`, `I`); there is
 no `pyproject.toml`. Both `ruff check` and `ruff format --check` run in CI and via pre-commit.
-Python >= 3.10; CI matrix is 3.10–3.13 on ubuntu/macos/windows (see `.github/workflows/python-package.yml`
-for the windows+3.13 exclusion).
+Python >= 3.11; CI matrix is 3.11–3.15 on ubuntu/macos/windows. Python 3.14+ uses `pygame-ce` instead of
+`pygame` (no wheels), and `tests/test_rllib.py` is skipped on 3.15 (no Ray wheels yet).
 
 ## Architecture
 
