@@ -2,7 +2,7 @@
 
 Mirrors the training flow in ``examples/rllib.ipynb`` (see that notebook for an explained,
 interactive walkthrough) but runs as a plain script with a longer budget, so it can train to
-convergence unattended and produce a checkpoint for ``render_gif.py``.
+convergence unattended and produce a checkpoint for ``render_demo.py``.
 
 Usage::
 
@@ -23,14 +23,21 @@ from ray.rllib.algorithms.ppo import PPOConfig
 from ray.tune.registry import register_env
 
 import mobile_env  # noqa: F401
+from mobile_env.handlers.multi_agent import MComMAHandler
 from mobile_env.wrappers.multi_agent import RLlibMAWrapper
 
 ENV_NAME = "mobile-medium-ma-v0"
 POLICY_ID = "shared_policy"
+ENV_CONFIG = {
+    # passing a config replaces the one registered for ENV_NAME, incl. its handler
+    "handler": MComMAHandler,
+    # let UEs move across the medium scenario's whole map
+    "movement_params": {"width": 200, "height": 300},
+}
 
 
 def register(config):
-    env = gymnasium.make(ENV_NAME)
+    env = gymnasium.make(ENV_NAME, config=ENV_CONFIG)
     return RLlibMAWrapper(env)
 
 
@@ -70,6 +77,9 @@ def main():
             policies={POLICY_ID},
             policy_mapping_fn=lambda agent_id, episode, **kwargs: POLICY_ID,
         )
+        # each iteration yields one sample per UE and time step, i.e., 15x the time steps; the
+        # default minibatches of 128 samples make updates very slow
+        .training(minibatch_size=1024, num_epochs=10)
         # 1 CPU is reserved for the driver/learner; the rest run env rollouts.
         .env_runners(num_env_runners=max(args.num_cpus - 1, 1), num_cpus_per_env_runner=1)
     )

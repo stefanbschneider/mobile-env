@@ -3,7 +3,7 @@ from typing import Dict
 import matplotlib
 import svgpath2mpl
 
-BS_SYMBOL = (
+BS_SYMBOL_SVG = (
     "M31.5,19c0-4.1-3.4-7.5-7.5-7.5s-7.5,3.4-7.5,7.5c0,2.9,1.6,5.4,4,"
     "6.7l0.9-1.8c-1.7-0.9-2.9-2.8-2.9-4.9c0-3,2.5-5.5,5.5-5.5s5.5,2.5,"
     "5.5,5.5c0,2.1-1.2,3.9-2.9,4.9l0.9,1.8C29.9,24.4,31.5,21.9,31.5,19"
@@ -21,7 +21,7 @@ BS_SYMBOL = (
     ".3l5.5,4.7H25V40.3z M25.6,38.2l2.5-2.1l3.5,7.2L25.6,38.2z"
 )
 
-BS_SYMBOL = svgpath2mpl.parse_path(BS_SYMBOL)
+BS_SYMBOL = svgpath2mpl.parse_path(BS_SYMBOL_SVG)
 BS_SYMBOL.vertices -= BS_SYMBOL.vertices.mean(axis=0)
 # rotate (otherwise up side down): https://stackoverflow.com/a/48231144/2745116
 transform = matplotlib.transforms.Affine2D().rotate_deg(180)

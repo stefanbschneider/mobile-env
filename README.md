@@ -25,7 +25,7 @@ To maximize QoE globally, the policy must recognize that (1) the data rate of an
 <p align="center">
     <img src="https://raw.githubusercontent.com/stefanbschneider/mobile-env/main/docs/images/mobile-env.gif" width="65%"/>
     <br>
-    <sup>A multi-agent PPO policy (trained with Ray RLlib; see <code>docs/scripts/</code>) coordinating cell selection on the medium scenario. <a href="https://thenounproject.com/search/?q=base+station&i=1286474" target="_blank">Base station icon</a> by Clea Doltz from the Noun Project</sup>
+    <sup>A multi-agent PPO policy (trained with Ray RLlib; see <code>docs/scripts/</code>) coordinating cell selection on the medium scenario. <a href="https://mobile-env.readthedocs.io/en/latest/demo.html">Open the interactive version</a>.<br><a href="https://thenounproject.com/search/?q=base+station&i=1286474" target="_blank">Base station icon</a> by Clea Doltz from the Noun Project</sup>
 </p>
 
 **Try mobile-env:**
@@ -107,6 +107,36 @@ while not done:
     done = terminated or truncated
     env.render()
 ```
+
+## Visualization
+
+`env.render()` draws the current state, either in a window (`render_mode="human"`) or as an image (`render_mode="rgb_array"`).
+
+To export a whole episode, attach an `EpisodeRecorder`. It works without setting a `render_mode`:
+
+```python
+import gymnasium
+import mobile_env
+from mobile_env.visualization import EpisodeRecorder
+
+env = gymnasium.make("mobile-medium-central-v0")
+recorder = EpisodeRecorder(env)
+
+obs, info = env.reset()
+done = False
+while not done:
+    action = env.action_space.sample()  # Your agent code here
+    obs, reward, terminated, truncated, info = env.step(action)
+    done = terminated or truncated
+
+# interactive playback in the browser: a single file that also works offline
+recorder.save_html("episode.html")
+# animated image, e.g., for a readme or slides; more frames per step = smoother but larger
+recorder.save_gif("episode.gif", frames_per_step=2)
+```
+
+The HTML page has a time slider, details on hover, and toggles for ranges, connections, labels, and movement trails ([live demo](https://mobile-env.readthedocs.io/en/latest/demo.html)).
+The recorder keeps the latest episode.
 
 ## Customization
 
