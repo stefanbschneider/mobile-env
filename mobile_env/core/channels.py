@@ -2,10 +2,19 @@ from abc import abstractmethod
 from typing import Dict, Tuple
 
 import numpy as np
+from shapely.geometry import Point
 
 from mobile_env.core.entities import BaseStation, UserEquipment
 
 EPSILON = 1e-16
+
+
+class _ExactPositionUE(UserEquipment):
+    """UE whose position isn't truncated to integers, for smooth isolines."""
+
+    @property
+    def point(self):
+        return Point(self.x, self.y)
 
 
 class Channel:
@@ -32,39 +41,67 @@ class Channel:
         ue_config: Dict,
         map_bounds: Tuple,
         dthresh: float,
-        num: int = 32,
+        num: int = 72,
     ):
-        """Isoline where UEs receive at least `dthres` max. data."""
+        """Isoline where UEs receive at least `dthres` max. data (clipped to the map)."""
         width, height = map_bounds
 
-        dummy = UserEquipment(None, **ue_config)
+        dummy = _ExactPositionUE(None, **ue_config)
 
-        isoline = []
+        def exceeds(x, y):
+            dummy.x, dummy.y = x, y
+            return self.datarate(bs, dummy, self.snr(bs, dummy)) > dthresh
 
-        for theta in np.linspace(EPSILON, 2 * np.pi, num=num):
-            # calculate collision point with map boundary
+        # also cast rays towards the map's corners, so the outline doesn't cut them off
+        corners = [(0.0, 0.0), (width, 0.0), (0.0, height), (width, height)]
+        corner_angles = [np.arctan2(y - bs.y, x - bs.x) % (2 * np.pi) for x, y in corners]
+        thetas = np.sort(np.append(np.linspace(EPSILON, 2 * np.pi, num=num), corner_angles))
+
+        def outermost(theta):
+            """Outermost point exceeding the threshold & whether it's on the map boundary."""
             x1, y1 = self.boundary_collison(theta, bs.x, bs.y, width, height)
 
-            # points on line between BS and collision with map
-            slope = (y1 - bs.y) / (x1 - bs.x)
-            xs = np.linspace(bs.x, x1, num=100)
-            ys = slope * (xs - bs.x) + bs.y
+            def position(frac):
+                """Point on the line between BS (0) and collision with map (1)."""
+                return bs.x + frac * (x1 - bs.x), bs.y + frac * (y1 - bs.y)
 
-            # compute data rate for each point
-            def drate(point):
-                dummy.x, dummy.y = point
-                snr = self.snr(bs, dummy)
+            # coarse search for the outermost sample where the data rate is exceeded
+            fracs = np.linspace(0.0, 1.0, num=25)
+            idx = max(i for i, frac in enumerate(fracs) if exceeds(*position(frac)))
+            if idx + 1 == len(fracs):
+                return position(1.0), True
 
-                return self.datarate(bs, dummy, snr)
+            # refine by bisection
+            inner, outer = fracs[idx], fracs[idx + 1]
+            for _ in range(8):
+                mid = (inner + outer) / 2
+                if exceeds(*position(mid)):
+                    inner = mid
+                else:
+                    outer = mid
 
-            points = zip(xs.tolist(), ys.tolist())
-            datarates = np.asarray(list(map(drate, points)))
+            return position(inner), False
 
-            # find largest / smallest x coordinate where drate is exceeded
-            (idx,) = np.where(datarates > dthresh)
-            idx = np.max(idx)
+        isoline = []
+        prev_theta, prev_clipped = None, None
 
-            isoline.append((xs[idx], ys[idx]))
+        for theta in thetas:
+            point, clipped = outermost(theta)
+
+            # add the point where the isoline meets the map boundary between two rays
+            if prev_theta is not None and clipped != prev_clipped:
+                low, high = prev_theta, theta
+                for _ in range(6):
+                    mid = (low + high) / 2
+                    crossing, mid_clipped = outermost(mid)
+                    if mid_clipped == prev_clipped:
+                        low = mid
+                    else:
+                        high = mid
+                isoline.append(crossing)
+
+            isoline.append(point)
+            prev_theta, prev_clipped = theta, clipped
 
         xs, ys = zip(*isoline)
         return xs, ys

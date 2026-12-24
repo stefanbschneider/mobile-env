@@ -10,6 +10,7 @@ import pygame
 from matplotlib import colormaps
 from matplotlib.backends.backend_agg import FigureCanvasAgg as FigureCanvas
 from matplotlib.figure import Figure
+from matplotlib.ticker import MaxNLocator
 from pygame import Surface
 
 from mobile_env.core import metrics
@@ -23,6 +24,12 @@ from mobile_env.core.util import BS_SYMBOL, deep_dict_merge
 from mobile_env.core.utilities import BoundedLogUtility
 from mobile_env.handlers.central import MComCentralHandler
 from mobile_env.handlers.handler import Handler
+
+# colors used for rendering
+TEXT_COLOR = "#1f2933"
+MUTED_COLOR = "#5f6b7a"
+GRID_COLOR = "#d5dae1"
+RANGE_COLOR = "#2f5d8a"
 
 
 class MComCore(gymnasium.Env):
@@ -106,6 +113,8 @@ class MComCore(gymnasium.Env):
         self.clock = None
         self.conn_isolines = None
         self.mb_isolines = None
+        # UE config used to compute the isolines
+        self.ue_config = config["ue"]
 
         # add metrics required for visualization & set up monitor
         config["metrics"]["scalar_metrics"].update(
@@ -417,10 +426,11 @@ class MComCore(gymnasium.Env):
     def bs_isolines(self, drate: float) -> Dict:
         """Isolines where UEs could still receive `drate` max. data rate."""
         isolines = {}
-        config = self.default_config()["ue"]
 
         for bs in self.stations.values():
-            isolines[bs] = self.channel.isoline(bs, config, (self.width, self.height), drate)
+            isolines[bs] = self.channel.isoline(
+                bs, self.ue_config, (self.width, self.height), drate
+            )
 
         return isolines
 
@@ -518,7 +528,7 @@ class MComCore(gymnasium.Env):
         # calculate isoline contours for BSs' connectivity range
         if self.conn_isolines is None:
             self.conn_isolines = self.bs_isolines(0.0)
-        # calculate isoline contours for BSs' 1 MB/s range
+        # calculate isoline contours for BSs' range for a data rate of 1
         if self.mb_isolines is None:
             self.mb_isolines = self.bs_isolines(1.0)
 
@@ -527,40 +537,42 @@ class MComCore(gymnasium.Env):
         # plt.figure()) since it's immediately wrapped in an explicit Agg canvas below anyway;
         # this also sidesteps environments where the GUI backend is broken/unavailable
         dpi = plt.rcParams["figure.dpi"]
-        fx = max(3.0 / 2.0 * 1.25 * self.width / dpi, 8.0)
-        fy = max(1.25 * self.height / dpi, 5.0)
-        fig = Figure(figsize=(fx, fy))
-        gs = fig.add_gridspec(
-            ncols=2,
-            nrows=3,
-            width_ratios=(4, 2),
-            height_ratios=(2, 3, 3),
-            hspace=0.45,
-            wspace=0.2,
-            top=0.95,
-            bottom=0.15,
-            left=0.025,
-            right=0.955,
-        )
+        # inches per map unit, identical for x and y so that the map is not distorted: fit the
+        # map into a 6 x 4.4 inch box but use at least 1.25 pixels per unit on large maps
+        scale = max(min(6.0 / self.width, 4.4 / self.height), 1.25 / dpi)
+        map_w, map_h = scale * self.width, scale * self.height
 
-        sim_ax = fig.add_subplot(gs[:, 0])
-        dash_ax = fig.add_subplot(gs[0, 1])
-        qoe_ax = fig.add_subplot(gs[1, 1])
-        conn_ax = fig.add_subplot(
-            gs[2, 1],
-        )
+        # figure layout in inches: map (with legend below) on the left, side panel on the right
+        margin, legend_h, gap, panel_w = 0.2, 0.55, 0.85, 3.0
+        fx = margin + map_w + gap + panel_w + margin
+        fy = max(margin + map_h + legend_h, 4.6)
+        fig = Figure(figsize=(fx, fy), dpi=dpi, facecolor="white")
+
+        def add_axes(left, bottom, width, height):
+            return fig.add_axes((left / fx, bottom / fy, width / fx, height / fy))
+
+        map_bottom = legend_h + (fy - margin - legend_h - map_h) / 2
+        sim_ax = add_axes(margin, map_bottom, map_w, map_h)
+        legend_ax = add_axes(margin, map_bottom - legend_h, map_w, legend_h)
+
+        panel_x = margin + map_w + gap
+        dash_h, chart_gap = 1.0, 0.4
+        chart_h = (fy - margin - legend_h - dash_h - 2 * chart_gap) / 2
+        dash_ax = add_axes(panel_x, fy - margin - dash_h, panel_w, dash_h)
+        qoe_ax = add_axes(panel_x, legend_h + chart_h + chart_gap, panel_w, chart_h)
+        conn_ax = add_axes(panel_x, legend_h, panel_w, chart_h)
+        legend_ax.set_axis_off()
 
         # render simulation, metrics and score if step() was called
         # i.e. this prevents rendering in the sequential environment before
         # the first round-robin of actions is finalized
         if self.time > 0:
             self.render_simulation(sim_ax)
+            self.render_legend(legend_ax)
             self.render_dashboard(dash_ax)
             self.render_mean_utility(qoe_ax)
             self.render_ues_connected(conn_ax)
 
-        # align plots' y-axis labels
-        fig.align_ylabels((qoe_ax, conn_ax))
         canvas = FigureCanvas(fig)
         canvas.draw()
 
@@ -583,7 +595,7 @@ class MComCore(gymnasium.Env):
                 self.clock = pygame.time.Clock()
 
                 # set window size to figure's size in pixels
-                window_size = tuple(map(int, fig.get_size_inches() * fig.dpi))
+                window_size = size
                 self.window = pygame.display.set_mode(window_size)
 
                 # remove pygame icon from window; set icon to empty surface
@@ -621,44 +633,18 @@ class MComCore(gymnasium.Env):
         # define normalization for unscaled utilities
         unorm = plt.Normalize(self.utility.lower, self.utility.upper)
 
-        for ue, utility in self.utilities.items():
-            # plot UE by its (unscaled) utility
-            utility = self.utility.unscale(utility)
-            color = colormap(unorm(utility))
-
-            ax.scatter(
-                ue.point.x,
-                ue.point.y,
-                s=200,
-                zorder=2,
-                color=color,
-                marker="o",
-            )
-            ax.annotate(ue.ue_id, xy=(ue.point.x, ue.point.y), ha="center", va="center")
-
         for bs in self.stations.values():
-            # plot BS symbol and annonate by its BS ID
+            # plot BS ranges where UEs may connect or can receive a data rate of at least 1
+            ax.fill(*self.mb_isolines[bs], color=RANGE_COLOR, alpha=0.07, linewidth=0, zorder=0)
+            ax.plot(*self.mb_isolines[bs], color=RANGE_COLOR, alpha=0.6, linewidth=0.8, zorder=1)
             ax.plot(
-                bs.point.x,
-                bs.point.y,
-                marker=BS_SYMBOL,
-                markersize=30,
-                markeredgewidth=0.1,
-                color="black",
+                *self.conn_isolines[bs],
+                color=RANGE_COLOR,
+                alpha=0.4,
+                linewidth=0.7,
+                linestyle=(0, (4, 3)),
+                zorder=1,
             )
-            bs_id = string.ascii_uppercase[bs.bs_id]
-            ax.annotate(
-                bs_id,
-                xy=(bs.point.x, bs.point.y),
-                xytext=(0, -25),
-                ha="center",
-                va="bottom",
-                textcoords="offset points",
-            )
-
-            # plot BS ranges where UEs may connect or can receive at most 1MB/s
-            ax.scatter(*self.conn_isolines[bs], color="gray", s=3)
-            ax.scatter(*self.mb_isolines[bs], color="black", s=3)
 
         for bs in self.stations.values():
             for ue in self.connections[bs]:
@@ -667,86 +653,157 @@ class MComCore(gymnasium.Env):
                 share = share * self.utility.unscale(self.utilities[ue])
                 color = colormap(unorm(share))
 
-                # add black background/borders for lines for visibility
+                # add thin dark borders to lines for visibility
                 ax.plot(
-                    [ue.point.x, bs.point.x],
-                    [ue.point.y, bs.point.y],
+                    [ue.x, bs.x],
+                    [ue.y, bs.y],
                     color=color,
                     path_effects=[
-                        pe.SimpleLineShadow(shadow_color="black"),
+                        pe.Stroke(linewidth=2.8, foreground=TEXT_COLOR),
                         pe.Normal(),
                     ],
-                    linewidth=3,
-                    zorder=-1,
+                    linewidth=1.8,
+                    zorder=2,
                 )
 
-        # remove simulation axis's ticks and spines
-        ax.get_xaxis().set_visible(False)
-        ax.get_yaxis().set_visible(False)
+        for bs in self.stations.values():
+            # plot BS symbol and annonate by its BS ID
+            ax.plot(
+                bs.x,
+                bs.y,
+                marker=BS_SYMBOL,
+                markersize=21,
+                markeredgewidth=0.1,
+                color=TEXT_COLOR,
+                path_effects=[pe.withStroke(linewidth=2.5, foreground="white")],
+                zorder=3,
+            )
+            bs_id = string.ascii_uppercase[bs.bs_id]
+            ax.annotate(
+                bs_id,
+                xy=(bs.x, bs.y),
+                xytext=(0, -13),
+                ha="center",
+                va="top",
+                textcoords="offset points",
+                fontsize=8,
+                fontweight="bold",
+                color=TEXT_COLOR,
+                path_effects=[pe.withStroke(linewidth=2, foreground="white")],
+                zorder=3,
+            )
 
-        ax.spines["top"].set_visible(False)
-        ax.spines["bottom"].set_visible(False)
-        ax.spines["right"].set_visible(False)
-        ax.spines["left"].set_visible(False)
+        for ue, utility in self.utilities.items():
+            # plot UE by its (unscaled) utility
+            color = colormap(unorm(self.utility.unscale(utility)))
+            # use white labels on dark markers
+            luminance = np.dot(color[:3], (0.299, 0.587, 0.114))
+
+            # draw each marker together with its label, so overlapping UEs stay readable
+            zorder = 4 + ue.ue_id / (self.NUM_USERS + 1)
+            ax.scatter(
+                ue.x, ue.y, s=120, color=color, edgecolors=TEXT_COLOR, linewidths=0.6, zorder=zorder
+            )
+            ax.annotate(
+                ue.ue_id,
+                xy=(ue.x, ue.y),
+                ha="center",
+                va="center_baseline",
+                fontsize=7,
+                color="white" if luminance < 0.45 else TEXT_COLOR,
+                zorder=zorder,
+            )
+
+        # show the map's border but no ticks
+        ax.set_xticks([])
+        ax.set_yticks([])
+        for spine in ax.spines.values():
+            spine.set_color(GRID_COLOR)
 
         ax.set_xlim([0, self.width])
         ax.set_ylim([0, self.height])
+        ax.set_aspect("equal")
+
+    def render_legend(self, ax) -> None:
+        """Explain the map's colors and range outlines."""
+        text = {"fontsize": 7, "color": MUTED_COLOR, "va": "center", "transform": ax.transAxes}
+        ax.set_xlim([0, 1])
+        ax.set_ylim([0, 1])
+
+        ax.text(0.0, 0.68, "Utility", **text)
+        gradient = np.linspace(0, 1, 128)[np.newaxis]
+        ax.imshow(gradient, cmap="RdYlGn", extent=(0.24, 0.55, 0.58, 0.78), aspect="auto")
+        ax.text(0.22, 0.68, "low", ha="right", **text)
+        ax.text(0.57, 0.68, "high", **text)
+
+        ax.text(0.0, 0.25, "Range", **text)
+        ax.plot([0.16, 0.24], [0.25, 0.25], color=RANGE_COLOR, alpha=0.6, linewidth=0.8)
+        ax.text(0.26, 0.25, "data rate \u2265 1", **text)
+        ax.plot([0.57, 0.65], [0.25, 0.25], color=RANGE_COLOR, alpha=0.6, lw=0.7, ls=(0, (4, 3)))
+        ax.text(0.67, 0.25, "connection", **text)
+
+        # imshow() changes the limits
+        ax.set_xlim([0, 1])
+        ax.set_ylim([0, 1])
+
+    def scaled_utility_history(self) -> np.ndarray:
+        """Mean (scaled) utility at each time step, limited to the utility's scaled bounds."""
+        lower, upper = (
+            self.utility.scale(self.utility.lower),
+            self.utility.scale(self.utility.upper),
+        )
+        # without active UEs, the metric reports the unscaled lower bound
+        return np.clip(self.monitor.scalar_results["mean utility"], lower, upper)
 
     def render_dashboard(self, ax) -> None:
-        mean_utilities = self.monitor.scalar_results["mean utility"]
-        mean_utility = mean_utilities[-1]
-        total_mean_utility = np.mean(mean_utilities)
+        utilities = self.scaled_utility_history()
+        datarates = self.monitor.scalar_results["mean datarate"]
 
-        mean_datarates = self.monitor.scalar_results["mean datarate"]
-        mean_datarate = mean_datarates[-1]
-        total_mean_datarate = np.mean(mean_datarates)
+        ax.set_axis_off()
+        ax.set_xlim([0, 1])
+        ax.set_ylim([0, 1])
 
-        # remove simulation axis's ticks and spines
-        ax.get_xaxis().set_visible(False)
-        ax.get_yaxis().set_visible(False)
+        muted = {"fontsize": 8, "color": MUTED_COLOR, "va": "center"}
+        ax.text(0.68, 0.88, "Now", ha="right", **muted)
+        ax.text(1.0, 0.88, "Mean so far", ha="right", **muted)
 
-        ax.spines["top"].set_visible(False)
-        ax.spines["bottom"].set_visible(False)
-        ax.spines["right"].set_visible(False)
-        ax.spines["left"].set_visible(False)
-
-        rows = ["Current", "History"]
-        cols = ["Avg. DR [GB/s]", "Avg. Utility"]
-        text = [
-            [f"{mean_datarate:.3f}", f"{mean_utility:.3f}"],
-            [f"{total_mean_datarate:.3}", f"{total_mean_utility:.3f}"],
+        rows = [
+            ("Avg. data rate", f"{datarates[-1]:,.1f}", f"{np.mean(datarates):,.1f}"),
+            ("Avg. utility", f"{utilities[-1]:.2f}", f"{np.mean(utilities):.2f}"),
         ]
+        for y, (label, current, mean) in zip((0.56, 0.2), rows):
+            ax.axhline(y + 0.18, color=GRID_COLOR, linewidth=0.8)
+            ax.text(0.0, y, label, **muted)
+            value = {"ha": "right", "va": "center", "color": TEXT_COLOR}
+            ax.text(0.68, y, current, fontsize=11, fontweight="bold", **value)
+            ax.text(1.0, y, mean, fontsize=9, **value)
 
-        table = ax.table(
-            text,
-            rowLabels=rows,
-            colLabels=cols,
-            cellLoc="center",
-            edges="B",
-            loc="upper center",
-            bbox=[0.0, -0.25, 1.0, 1.25],
-        )
-        table.auto_set_font_size(False)
-        table.set_fontsize(11)
+    def render_history(self, ax, title: str, values, ylim: Tuple[float, float]) -> None:
+        """Plot a metric's development over the episode."""
+        time = np.arange(len(values))
+        ax.plot(time, values, linewidth=1.5, color=RANGE_COLOR, clip_on=False)
+        ax.plot(time[-1], values[-1], marker="o", markersize=4, color=RANGE_COLOR, clip_on=False)
+
+        ax.set_title(title, loc="left", fontsize=8, color=MUTED_COLOR, pad=5)
+        ax.set_xlim([0.0, self.EP_MAX_TIME])
+        ax.set_ylim(ylim)
+        ax.grid(axis="y", color=GRID_COLOR, linewidth=0.6)
+        ax.set_axisbelow(True)
+        ax.tick_params(labelsize=7, labelcolor=MUTED_COLOR, color=GRID_COLOR, length=0)
+        ax.spines[["top", "right", "left"]].set_visible(False)
+        ax.spines["bottom"].set_color(GRID_COLOR)
 
     def render_mean_utility(self, ax) -> None:
-        time = np.arange(self.time)
-        mean_utility = self.monitor.scalar_results["mean utility"]
-        ax.plot(time, mean_utility, linewidth=1, color="black")
-
-        ax.set_ylabel("Avg. Utility")
-        ax.set_xlim([0.0, self.EP_MAX_TIME])
-        ax.set_ylim([self.utility.lower, self.utility.upper])
+        # the monitored utility is scaled, so scale the axis limits as well
+        ylim = (self.utility.scale(self.utility.lower), self.utility.scale(self.utility.upper))
+        self.render_history(ax, "Avg. utility", self.scaled_utility_history(), ylim)
+        ax.tick_params(labelbottom=False)
 
     def render_ues_connected(self, ax) -> None:
-        time = np.arange(self.time)
         ues_connected = self.monitor.scalar_results["number connected"]
-        ax.plot(time, ues_connected, linewidth=1, color="black")
-
-        ax.set_xlabel("Time")
-        ax.set_ylabel("#Conn. UEs")
-        ax.set_xlim([0.0, self.EP_MAX_TIME])
-        ax.set_ylim([0.0, len(self.users)])
+        self.render_history(ax, "Connected users", ues_connected, (0.0, len(self.users)))
+        ax.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
+        ax.set_xlabel("Time step", fontsize=8, color=MUTED_COLOR)
 
     def close(self) -> None:
         """Closes the environment and terminates its visualization."""
