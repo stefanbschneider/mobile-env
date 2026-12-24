@@ -22,7 +22,7 @@ requirements = [
 
 setup(
     name="mobile-env",
-    version="2.1.0",
+    version="2.1.1",
     author="Stefan Schneider, Stefan Werner",
     description="mobile-env: An Open Environment for Autonomous Coordination in "
     "Wireless Mobile Networks",
