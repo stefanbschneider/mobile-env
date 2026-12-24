@@ -70,7 +70,9 @@ def snapshot(env) -> Dict:
             )
 
     scalars = env.monitor.scalar_results
-    bounds = env.utility.scale(lower), env.utility.scale(upper)
+    # utilities are computed before UEs arrive and depart at the end of a time step, so go by the
+    # active UEs; those that just arrived don't have a data rate yet
+    utilities = {ue: env.utilities.get(ue, env.utility.scale(lower)) for ue in env.active}
     return {
         "time": int(env.time),
         "users": [
@@ -81,11 +83,10 @@ def snapshot(env) -> Dict:
                 "utility": round(float(utility), 3),
                 "quality": quality(env.utility.unscale(utility)),
             }
-            for ue, utility in env.utilities.items()
+            for ue, utility in utilities.items()
         ],
         "links": links,
-        # without active UEs, the metric reports the unscaled lower bound
-        "mean_utility": float(np.clip(scalars["mean utility"][-1], *bounds)),
+        "mean_utility": float(scalars["mean utility"][-1]),
         "mean_datarate": float(scalars["mean datarate"][-1]),
         "connected": int(scalars["number connected"][-1]),
     }

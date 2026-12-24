@@ -591,18 +591,14 @@ class MComCore(gymnasium.Env):
     def render_simulation(self, ax) -> None:
         drawing.draw_map(ax, scene(self), snapshot(self))
 
-    def scaled_utility_history(self) -> np.ndarray:
-        """Mean (scaled) utility at each time step, limited to the utility's scaled bounds."""
-        # without active UEs, the metric reports the unscaled lower bound
-        bounds = scene(self)["utility_bounds"]
-        return np.clip(self.monitor.scalar_results["mean utility"], *bounds)
-
     def render_dashboard(self, ax) -> None:
         datarates = self.monitor.scalar_results["mean datarate"]
-        drawing.draw_dashboard(ax, datarates, self.scaled_utility_history())
+        utilities = self.monitor.scalar_results["mean utility"]
+        drawing.draw_dashboard(ax, datarates, utilities)
 
     def render_mean_utility(self, ax) -> None:
-        drawing.draw_utility_history(ax, scene(self), self.scaled_utility_history())
+        utilities = self.monitor.scalar_results["mean utility"]
+        drawing.draw_utility_history(ax, scene(self), utilities)
 
     def render_ues_connected(self, ax) -> None:
         ues_connected = self.monitor.scalar_results["number connected"]

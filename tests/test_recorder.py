@@ -97,6 +97,55 @@ def test_records_skipped_time_steps(tmp_path):
     recorder.save_gif(tmp_path / "episode.gif")
 
 
+class Staggered(Arrival):
+    """UE 0 departs when UE 1 arrives; the others are always active."""
+
+    def arrival(self, ue):
+        return 2 if ue.ue_id == 1 else 0
+
+    def departure(self, ue):
+        return 2 if ue.ue_id == 0 else self.ep_time
+
+
+def test_frames_show_active_users():
+    """Users show up right when they arrive and vanish right when they depart."""
+    env = gymnasium.make(
+        "mobile-small-ma-v0",
+        config={"arrival": Staggered, "handler": handlers["ma"]},
+        disable_env_checker=True,
+    )
+    recorder = EpisodeRecorder(env)
+    env.reset()
+    for _ in range(4):
+        env.step({ue.ue_id: 1 for ue in env.unwrapped.active})
+        users = {ue["id"]: ue for ue in recorder.frames[-1]["users"]}
+        assert list(users) == [ue.ue_id for ue in env.unwrapped.active]
+        assert {link["user"] for link in recorder.frames[-1]["links"]} <= users.keys()
+
+        if len(recorder.frames) == 3:
+            # just arrived, i.e., without data rate so far
+            assert users[1]["utility"] == -1.0
+            assert users[1]["quality"] == 0.0
+
+
+def test_mean_utility_without_users_is_scaled():
+    """Also if the unscaled lower bound is a valid scaled utility."""
+    env = gymnasium.make(
+        "mobile-small-ma-v0",
+        config={
+            "arrival": LateArrival,
+            "handler": handlers["ma"],
+            "utility_params": {"lower": 0},
+        },
+        disable_env_checker=True,
+    )
+    recorder = EpisodeRecorder(env)
+    env.reset()
+    env.step({})
+    assert recorder.frames[0]["mean_utility"] == -1.0
+    assert env.unwrapped.monitor.scalar_results["mean utility"][0] == -1.0
+
+
 def test_save_html(recorder, tmp_path):
     path = recorder.save_html(tmp_path / "new" / "episode.html", title="<b>A & B</b>")
     assert "<title>&lt;b&gt;A &amp; B&lt;/b&gt;</title>" in path.read_text(encoding="utf-8")
